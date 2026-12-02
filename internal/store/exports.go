@@ -87,9 +87,9 @@ func exportSnapshot(q queryer, kind, id string) (map[string]any, error) {
 	person := enteredBy
 	scope := "个人工作日志"
 	if kind == "project_daily_logs" {
-		title = projectName + " · " + text(entity["log_date"]) + " 项目日报"
-		period = "day"
-		scope = "项目团队日报"
+		title = projectName + " · " + text(entity["log_date"]) + " " + map[string]string{"day": "项目日报", "week": "项目周报", "month": "项目月报"}[periodOf(entity)]
+		period = periodOf(entity)
+		scope = "项目团队" + map[string]string{"day": "日报", "week": "周报", "month": "月报"}[period]
 	}
 	if oneOf(kind, "worklogs", "project_daily_logs") && nonempty(entity["title"]) {
 		title = text(entity["title"])

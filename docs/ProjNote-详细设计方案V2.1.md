@@ -1,6 +1,6 @@
 # ProjNote 项目管理工作台详细设计方案 V2.1
 
-当前实现基线：**v0.6.1-dev / schema10**。本方案描述当前单机与可选局域网架构、业务规则和交互。数据库结构以`internal/store`顺序迁移为准；本文不保留目标SQL草稿、过程日志或历史验收表。
+当前实现基线：**v0.7.0-dev / schema11**。本方案描述当前单机与可选局域网架构、业务规则和交互。数据库结构以`internal/store`顺序迁移为准；本文不保留目标SQL草稿、过程日志或历史验收表。
 
 ## 1. 定位与范围
 
@@ -10,7 +10,7 @@
 |---|---|
 | 项目与进度 | 项目、完整WBS树、任务编辑/排序/移动/批量/重开，Excel新增导入，看板/甘特/日历，计划版本保存与比较，轻量需求及历史版本 |
 | 记录与提醒 | 工作记录、标签、图片、未归类整理，未完成任务的桌面一次提醒 |
-| 工作日志 | 个人日/周/月报、按人代填的项目日报、独立会议纪要、计划候选手动追加 |
+| 工作日志 | 个人日/周/月报、按人代填的项目日/周/月报、独立会议纪要、计划候选手动追加 |
 | 工时 | 独立分钟条目、按日期/项目/任务/人员汇总、叶子与父任务实际工时 |
 | 输出与维护 | 中文搜索、历史、草稿、回收恢复，Word/Markdown/JSON/Excel/HTML导出、完整备份和停服恢复迁移 |
 
@@ -82,7 +82,7 @@ SQLite开启foreign_keys、WAL、synchronous=FULL、busy_timeout=5000，单连�
 | lan_pairings / lan_sessions | 一次配对码/会话的SHA-256摘要、身份版本、到期时间和设备说明 |
 | lan_daily_entries | 稳定成员、保存时姓名、项目、工作日期、正文/后续计划/阻碍、分钟数；成员/项目/日期唯一 |
 
-PRJ/REC/ISS/MTG/REQ编号按创建本地日和序列生成。会议编号由服务端生成且不可编辑，会议日期修改和回收恢复不改变编号，回收编号不复用。schema7增加meeting_minutes，schema8增加plan_versions、requirements、requirement_task_links、requirement_revisions，schema9增加六张LAN表及默认关闭设置；schema10复用成员表扩充任务稳定负责人，增加日志标题/另存标识及task_reminders。已有LAN绑定回填任务ID，不改任务版本、旧审计或冻结导出/计划快照。
+PRJ/REC/ISS/MTG/REQ编号按创建本地日和序列生成。会议编号由服务端生成且不可编辑，会议日期修改和回收恢复不改变编号，回收编号不复用。schema7增加meeting_minutes，schema8增加plan_versions、requirements、requirement_task_links、requirement_revisions，schema9增加六张LAN表及默认关闭设置；schema10复用成员表扩充任务稳定负责人，增加日志标题/另存标识及task_reminders；schema11扩充项目/人员日志周期、人员member_id、attachment_gc及受控永久清理权限表。已有LAN绑定回填任务ID，不改任务版本、旧审计或冻结导出/计划快照。
 
 本机审计记录当前settings.operator，成员写入记录稳定成员ID与实际显示名；两者均使用服务端时间。审计hash基于明确JSON封装串联；可发现一般不一致，不提供可信身份、数字签名或外部可信时间，也无法阻止有本机数据库控制权的人重算整链。并发version与业务文档revision是两种概念。
 
@@ -96,7 +96,7 @@ PRJ/REC/ISS/MTG/REQ编号按创建本地日和序列生成。会议编号由服�
 
 任务必须关联有效项目，父任务须同项目且无环。兄弟按sort_order排序；移动带源/目标版本快照，重算排序、WBS及汇总同事务。普通删除保持已有稳定编码；明确移动时重新编号。批量最多100项，任一版本或领域规则不满足整批不写。
 
-项目详情维护统一成员名单，复用lan_members与lan_member_projects；无需开启协同。可显式新增人员或带当前成员version加入已有ID，同名人员分别显示并保存。任务新增/修改/批量负责人使用assignee_member_id，从当前项目有效成员中选择，同事务同步姓名和lan_member_tasks，LAN成员任务分配也同步回任务。新指派只接受未完成叶子任务；done/canceled不允许新换人，已有历史姓名和ID保留。移出项目须先处理该成员未完成任务；变更项目或任务权限会增加相关成员身份/并发版本并撤销会话和配对。旧导入和原生任务可保留文字署名，显式改变旧文字时撤销绑定，不以姓名授权。其他人员字段使用名单选择显示名，暂不改变其旧文本统计语义。
+“成员”独立维护全局共享人员库，复用lan_members与lan_member_projects；无需开启协同。新建项目可带member_ids原子选入已有有效人员，任一无效则整个项目不创建；已有项目在详情带当前成员version选入，不重复建人。同名人员分别显示并保存。任务新增/修改/批量负责人使用assignee_member_id，从当前项目有效成员中选择，同事务同步姓名和lan_member_tasks，LAN成员任务分配也同步回任务。新指派只接受未完成叶子任务；done/canceled不允许新换人，已有历史姓名和ID保留。移出项目须先处理该成员未完成任务；变更项目或任务权限会增加相关成员身份/并发版本并撤销会话和配对。旧导入和原生任务可保留文字署名，显式改变旧文字时撤销绑定，不以姓名授权。其他人员字段使用名单选择显示名，暂不改变其旧文本统计语义。
 
 ### 4.2 状态、进度与显示
 
@@ -134,6 +134,8 @@ WBS同层级行保留同宽拖动槽、折叠槽和编码列，已结束任务�
 
 问题状态主线为open→analyzing→fixing→verifying→closed。允许分析/处理时按规则驳回或回退；closed须有root_cause、solution、verify_result，rejected须有原因。流转、issue_history和审计同事务；closed/rejected普通编辑和回收只读。问题不是自动由任意记录文字推断生成。
 
+回收站永久删除只针对已回收对象，须匹配version及输入“永久删除”。在事务内删除业务对象、搜索索引及所属的提醒/需求修订；关联其他条目仍存在时整批回滚。需求历史平时的只读删除触发器保留，仅本次删除事务内临时放行并在同事务撤销。计划版本仍只读且不可删除。记录图片先登记attachment_gc队列，事务提交后在Store写锁下检查所有记录（包括回收站）引用，再删除受控附件目录；失败可重试。removed墓碑阻止并发旧请求重新引用已清理图片。随后WAL检查点和VACUUM整理空间；审计链、冻结导出与旧备份保留，不承诺擦除全部历史字节。
+
 ## 6. 工作日志与会议纪要
 
 网页“工作日志”固定四个标签：个人日志、项目日志、会议纪要、导出中心。各类保存对象分表，避免共享唯一键或把多人汇总当个人事实。
@@ -144,17 +146,21 @@ GenerateLog接受date、day/week/month、可选项目和assignee，返回project
 
 任务/问题按周期内更新时间及人员字段筛选，展示生成时当前状态；记录按occurred_at及项目归集，不推断个人归属；工时只汇总time_entries。月报不截断前500条来源。生成不保存、不覆盖人工正文，也不提供过去状态回放。worklogs保存正文、范围及可选标题，没有原始事实生成快照；导出冻结的是已保存日志。空计划保持空白，不输出“待补充”或工作记录归集口径的解释文字。
 
-### 6.2 项目日报与单用户代填
+### 6.2 项目日/周/月报与单用户代填
 
-team_daily_entries按项目/业务日/人员分别保存正文、next_plan、blockers和task_ids。操作人仍为实际本机录入者，不能把代填署名冒充登录者或签署者。
+team_daily_entries按项目/周期/规范化日期/人员分别保存正文、next_plan、blockers和task_ids。period_type为day/week/month，周归一周一、月归一月首。新选人员使用本项目稳定member_id，旧自由person_name不自动映射身份；成员改名、停用或移出项目后仍可编辑旧记录，保留原署名。操作人仍为实际本机录入者，不能把代填署名冒充登录者或签署者。
 
-ProjectDailyLog汇总当天人员条目、该人已登记工时、当前任务及未填写的当前负责人名单。source_snapshot保存生成范围、来源ID/version、工时和任务快照；说明任务是生成时当前进度，不伪称过去日期的真实历史状态。协同启用后同时读取lan_daily_entries，按稳定成员ID区分同名成员，冻结lan_entries、lan_people及lan_minutes；已绑定LAN成员的任务不再按姓名重复归入单机负责人组。未绑定的单机代填来源保持原口径。负责人编辑后明确保存到project_daily_logs，重新生成不自动覆盖旧正文或源快照。
+ProjectPeriodLog按所选自然日/周/月汇总范围内日报和同周期人员条目、已登记工时、当前任务及未填写的当前负责人名单；其他周期条目不自动混入。旧ProjectDailyLog保留按日接口。source_snapshot保存生成范围、来源ID/version、工时和任务快照；说明任务是生成时当前进度，不伪称过去日期的真实历史状态。协同启用后同时读取lan_daily_entries，按稳定成员ID区分同名成员，冻结lan_entries、lan_people及lan_minutes；已绑定LAN成员的任务不再按姓名重复归入单机负责人组。未绑定的单机代填来源保持原口径。负责人编辑后明确保存到project_daily_logs，重新生成不自动覆盖旧正文或源快照。
 
 计划候选由按人分配的未完成叶子任务和当日本机记录构成，可按项目/查询分页。记录仅为手动参考。选中后追加到已有明日/后续计划，不自动建任务、提醒或保存日志；周/月基准可取周期末日。
 
-个人与项目日志的默认稿variant为空，分别保留范围/周期/日期与项目/日期的默认唯一约束。发现同范围已保存稿时，界面提供覆盖、不覆盖、改标题另存；覆盖先取得并确认目标ID/version，来源快照仍执行当前源版本校验，409保留输入。另存提交save_as_new及非空title，服务器生成独立variant；标题最多200字，可有不同人工稿，不按标题猜测覆盖对象。旧稿、审计及冻结导出不重写，变体不能由客户端任意指定。
+个人与项目日志的默认稿variant为空，分别保留范围/周期/日期与项目/周期/日期的默认唯一约束。发现同范围已保存稿时，界面提供覆盖、不覆盖、改标题另存；覆盖先取得并确认目标ID/version，来源快照仍执行当前源版本校验，409保留输入。另存提交save_as_new及非空title，服务器生成独立variant；标题最多200字，可有不同人工稿，不按标题猜测覆盖对象。旧稿、审计及冻结导出不重写，变体不能由客户端任意指定。
+
+项目内“工作明细”从已保存team_daily_entries、lan_daily_entries、关联本项目的worklogs或整份project_daily_logs读取，不从当前任务推断过去工作。个人日志使用创建审计的原operator作为历史署名，不把显示名猜测为稳定身份。可按项目、稳定成员ID/历史署名、覆盖时间、报告周期和关键词筛选；报告区间与查询区间相交即纳入。列表分页，CSV导出同一已查询范围的全部结果；多行/引号按CSV编码、UTF-8 BOM并转义公式前缀。不将重叠报告累计为实际工时，整份项目日志不自动拆解到人员。该页面与任务、进度、需求、计划版本共用项目导航和面包屑。
 
 ### 6.3 会议纪要
+
+新建纪要在本地正文预填会议议题、讨论内容、会议决议、后续行动表、待协调事项；旧正文不会覆盖。显式“套用纪要格式”需确认替换，仍须点击保存才写入。
 
 meeting_minutes独立保存标题、meeting_date、Markdown正文，可关联项目，地点与参会人可空。标题≤500、地点≤500、参会人≤2000、正文≤200000字符；标题、真实日期和正文必填。参会人底层保留文本，界面从关联项目成员名单勾选，同名人员显示ID区分；原参会文字保留，只有显式勾选或清空才修改，不绑定协同权限。
 
@@ -184,7 +190,7 @@ GET/PUT /api/system/autostart仅本机负责人可用，PUT只接受enabled布�
 
 ## 8. 搜索与接口边界
 
-搜索文档由业务事务同步，FTS5 trigram处理较长中文查询，短词用转义LIKE，用户通配符不变成SQL语法。记录和搜索使用复合keyset游标及真实total；任务、纪要等列表使用offset，不把默认页大小当总量。单条历史从audit分页读取before_json/after_json及解析快照；回收对象仍可查历史。
+搜索文档由业务事务同步，FTS5 trigram处理较长中文查询，短词用转义LIKE，用户通配符不变成SQL语法。工作记录时间线使用复合keyset游标和真实total，每次30条连续追加，滚动接近底部自动加载，按钮可手动重试；请求去重、按ID合并、切换筛选时丢弃旧响应，浏览器不支持IntersectionObserver时仍能点击加载。搜索也使用复合keyset游标；任务、纪要等列表使用offset，不把默认页大小当总量。单条历史从audit分页读取before_json/after_json及解析快照；回收对象仍可查历史。
 
 本机HTTP仅接受当前实例Host/Origin，本机写请求须`X-ProjNote-Request: 1`；JSON字段按白名单校验，SQL资源名由固定表映射选择，不能接受任意表名。附件/导出经受控ID读取，不开放数据目录静态下载。原生helper只可发送固定动作，由Go拥有方访问同一个loopback服务；禁代理/重定向，不接受任意URL。
 
@@ -192,11 +198,14 @@ GET/PUT /api/system/autostart仅本机负责人可用，PUT只接受enabled布�
 |---|---|
 | 项目/任务/记录/问题/个人日志 | `/api/projects`、`tasks`、`records`、`issues`、`worklogs`及带version的单条操作 |
 | 特殊任务 | tree、move、batch、reopen、Excel preview/confirm |
-| 人员条目/项目日报 | `/api/team-daily-entries`、`project-daily-logs`，独立generate |
+| 人员条目/项目日志 | `/api/team-daily-entries`、`project-daily-logs`，独立generate |
 | 会议纪要 | `/api/meeting-minutes`及`/{id}`、`/{id}/history`；内部kind为meeting_minutes |
 | 计划版本 | `/api/projects/{id}/plan-versions`保存/列表，`/compare?from=版本ID&to=版本ID或current`比较；`/api/plan-versions/{id}`读取及`/download`下载JSON |
 | 需求 | `/api/requirements`普通CRUD/历史/回收；`/{id}/revisions`版本列表、`/{n}`读取及`/compare?from=N&to=N`比较 |
 | 工时/任务提醒 | `/api/time-entries`、summary，`/api/task-reminders`及`/{id}/done`；`/status`返回通知能力 |
+| 共享成员 | `/api/members`创建/列表，`/{id}`读取或带version修改姓名/启用；不在此接口修改授权范围 |
+| 项目工作明细 | `/api/projects/{id}/work-ledger`查询，`/export`导出全部CSV |
+| 回收站永久清理 | `POST /api/trash/{kind}/{id}/purge`带version和confirmation，`POST /api/trash/compact`重试附件清理并整理数据库 |
 | 项目成员 | `/api/projects/{id}/members`列表/新增/加入，`/{member_id}`带version改名或移出 |
 | 草稿/原生 | `/api/desktop/draft`、`desktop/entry`、`desktop/compact` |
 | 输出/维护 | export-jobs、export-templates、export-storage、backups、trash、search、settings/system |
@@ -224,13 +233,13 @@ Word不执行宏，不接受外部关系、嵌入对象、域、文本框、修�
 
 计划比较导出在同一事务捕获两端完整快照与差异，客户端带已显示的from/to哈希；端点变化409，不接收客户端自造比较快照。历史需求按固定revision读取原始需求和当时关联任务。终态任务“原快照重导”创建新任务，使用旧source_snapshot和原模板哈希，不读当前业务来源。模板缺失或哈希变化时拒绝静默替换。
 
-生成文件维护先只读预览，按任务更新时间及可选来源筛选成功成品；明确勾选ID/version后逐项清理，最多5000项。只处理受控目录的正常成品，复验路径、大小与哈希，排除链接及运行中任务。清理保留任务及来源快照，将任务标失效并留审计；下载/清理/worker发布共享文件锁，状态提交失败时尝试还原文件。回收站没有永久删除。
+生成文件维护先只读预览，按任务更新时间及可选来源筛选成功成品；明确勾选ID/version后逐项清理，最多5000项。只处理受控目录的正常成品，复验路径、大小与哈希，排除链接及运行中任务。清理保留任务及来源快照，将任务标失效并留审计；下载/清理/worker发布共享文件锁，状态提交失败时尝试还原文件。业务回收站的永久删除按第5节独立处理，不删除冻结导出快照。
 
 ## 10. 备份、升级与维护
 
 完整备份在写锁内VACUUM快照，包含数据库、全部附件与模板、逐文件SHA-256清单，不递归备份backups、不包含exports成品，也不包含lan/证书或私钥。默认按日自动备份，普通包保留份数和容量预算可配置；只有新包完整校验成功才清旧普通包，保护升级/恢复/迁移回滚点及最近有效恢复点。
 
-升级schema1～9前创建并校验完整旧版保护包，再在同一事务顺序迁移至10，失败不提交部分DDL。schema8新增计划版本与需求表，schema9新增LAN成员/归属/会话/日报六张表，schema10新增任务负责人ID、日志title/variant和任务提醒表；旧程序不能读取schema10，降级使用对应升级前包。完整备份包含上述新字段与表；备份检查必需字段、历史只读触发器、冻结JSON哈希、需求版本连续性，以及数据库integrity、foreign_keys、审计链和图片引用/hash。更高版本拒绝打开，不用猜测性降级改库。
+升级schema1～10前创建并校验完整旧版保护包，再在同一事务顺序迁移至11，失败不提交部分DDL。schema8新增计划版本与需求表，schema9新增LAN成员/归属/会话/日报六张表，schema10新增任务负责人ID、日志title/variant和任务提醒表；schema11新增周期、人员稳定ID及附件清理队列；旧日报原文、版本和快照不改，按day读取。备份检查这些必需字段及临时删除权限表为空。旧程序不能读取schema11，降级使用对应升级前包。完整备份包含上述新字段与表；备份检查必需字段、历史只读触发器、冻结JSON哈希、需求版本连续性，以及数据库integrity、foreign_keys、审计链和图片引用/hash。更高版本拒绝打开，不用猜测性降级改库。
 
 恢复/迁移须停服并取得独占锁。解包拒绝路径逃逸、重复项、清单/大小/hash不符；当前库存在时先建完整回滚包。替换前后状态受控，中断残留应阻断继续启动而非覆盖。损坏库无法生成回滚点时停止恢复并保留原目录；可在新空目录恢复独立完整包。
 

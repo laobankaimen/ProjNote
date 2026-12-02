@@ -239,3 +239,38 @@ func CheckReferences(root string, db *sql.DB) error {
 	}
 	return nil
 }
+
+// RemoveUnused is called with the store write lock after reference checks.
+func (s Storage) RemoveUnused(id string) (int64, error) {
+	if !validID.MatchString(id) {
+		return 0, fmt.Errorf("附件ID无效")
+	}
+	root := filepath.Join(s.Root, "attachments", id)
+	info, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf("附件目录无效")
+	}
+	var size int64
+	err = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err = os.RemoveAll(root); err != nil {
+		return 0, err
+	}
+	return size, nil
+}

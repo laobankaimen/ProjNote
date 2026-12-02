@@ -19,7 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 10
+const SchemaVersion = 11
 
 type AppError struct {
 	Code    string
@@ -50,8 +50,8 @@ var columns = map[string][]string{
 	"issues":             strings.Fields("id code project_id title description severity source status owner due_at root_cause solution verify_result rejection_reason closed_at created_at updated_at version deleted_at"),
 	"worklogs":           strings.Fields("id project_id period_type log_date content title variant created_at updated_at version deleted_at"),
 	"time_entries":       strings.Fields("id project_id task_id work_date minutes note created_at updated_at version deleted_at assignee"),
-	"team_daily_entries": strings.Fields("id project_id log_date person_name content next_plan blockers task_ids created_at updated_at version deleted_at"),
-	"project_daily_logs": strings.Fields("id project_id log_date content source_snapshot title variant created_at updated_at version deleted_at"),
+	"team_daily_entries": strings.Fields("id project_id log_date period_type member_id person_name content next_plan blockers task_ids created_at updated_at version deleted_at"),
+	"project_daily_logs": strings.Fields("id project_id log_date period_type content source_snapshot title variant created_at updated_at version deleted_at"),
 	"meeting_minutes":    strings.Fields("id code project_id title meeting_date location attendees content created_at updated_at version deleted_at"),
 	"reminders":          strings.Fields("id title project_id record_id due_at created_at updated_at version done_at deleted_at"),
 }
@@ -132,7 +132,7 @@ func migrateAfter(tx *sql.Tx, version int) error {
 	for _, step := range []struct {
 		version int
 		apply   func(*sql.Tx) error
-	}{{2, migrateV2}, {3, migrateV3}, {4, migrateV4}, {5, migrateV5}, {6, migrateV6}, {7, migrateV7}, {8, migrateV8}, {9, migrateV9}, {10, migrateV10}} {
+	}{{2, migrateV2}, {3, migrateV3}, {4, migrateV4}, {5, migrateV5}, {6, migrateV6}, {7, migrateV7}, {8, migrateV8}, {9, migrateV9}, {10, migrateV10}, {11, migrateV11}} {
 		if version < step.version {
 			if err := step.apply(tx); err != nil {
 				return fmt.Errorf("升级数据库至版本 %d: %w", step.version, err)
@@ -467,6 +467,9 @@ func cleanInput(kind string, input map[string]any, creating bool) (map[string]an
 		if (kind == "worklogs" || kind == "project_daily_logs") && k == "variant" {
 			return nil, invalid("日志标识由服务器生成")
 		}
+		if kind == "projects" && k == "member_ids" && creating {
+			continue
+		}
 		if kind == "requirements" && k == "task_ids" {
 			out[k] = v
 			continue
@@ -490,7 +493,7 @@ func cleanInput(kind string, input map[string]any, creating bool) (map[string]an
 		if oneOf(k, "id", "created_at", "updated_at", "wbs_code", "sort_order", "closed_at", "deleted_at", "done_at") || k == "version" {
 			return nil, invalid("字段由服务器生成: " + k)
 		}
-		if v == nil && !oneOf(k, "project_id", "parent_id", "task_id", "record_id", "assignee_member_id") {
+		if v == nil && !oneOf(k, "project_id", "parent_id", "task_id", "record_id", "assignee_member_id", "member_id") {
 			return nil, invalid("字段不能为空值: " + k)
 		}
 		out[k] = v
@@ -531,9 +534,11 @@ func defaults(kind string) map[string]any {
 		m["work_date"] = today()
 		m["minutes"] = 0
 	case "team_daily_entries":
+		m["period_type"] = "day"
 		m["log_date"] = today()
 		m["task_ids"] = []any{}
 	case "project_daily_logs":
+		m["period_type"] = "day"
 		m["log_date"] = today()
 		m["source_snapshot"] = map[string]any{}
 	case "reminders":
@@ -662,6 +667,24 @@ func validate(tx *sql.Tx, kind string, m, before map[string]any) error {
 			m["actual_start"] = today()
 		}
 	case "records":
+		var gcTable int
+		if err := tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='attachment_gc' AND type='table'").Scan(&gcTable); err != nil {
+			return err
+		}
+		if gcTable > 0 {
+			raw, _ := json.Marshal(m["attachments"])
+			var images []map[string]any
+			_ = json.Unmarshal(raw, &images)
+			for _, image := range images {
+				var removed int
+				if err := tx.QueryRow("SELECT count(*) FROM attachment_gc WHERE id=? AND removed=1", image["id"]).Scan(&removed); err != nil {
+					return err
+				}
+				if removed > 0 {
+					return invalid("图片已被永久删除，请重新上传")
+				}
+			}
+		}
 		if !oneOf(m["type"], "note", "inspection", "abnormal", "photo", "decision", "other") {
 			return invalid("记录类型无效")
 		}
@@ -730,7 +753,7 @@ func validate(tx *sql.Tx, kind string, m, before map[string]any) error {
 	case "reminders":
 		return validateReminder(tx, m, before)
 	case "team_daily_entries":
-		return validateTeamDailyEntry(tx, m)
+		return validateTeamDailyEntry(tx, m, before)
 	case "project_daily_logs":
 		if err := validateLogTitle(m); err != nil {
 			return err
@@ -771,7 +794,7 @@ func dbValue(k string, v any) any {
 		b, _ := json.Marshal(v)
 		return string(b)
 	}
-	if oneOf(k, "project_id", "parent_id", "task_id", "record_id", "assignee_member_id") && text(v) == "" {
+	if oneOf(k, "project_id", "parent_id", "task_id", "record_id", "assignee_member_id", "member_id") && text(v) == "" {
 		return nil
 	}
 	return v
@@ -782,10 +805,10 @@ func dbErr(err error) error {
 	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "unique constraint") && strings.Contains(s, "team_daily_entries.") {
-		return fail("conflict", "该项目同一天同一人员的团队条目已存在，请编辑现有条目", 409)
+		return fail("conflict", "该项目同一周期、日期和人员的工作记录已存在，请编辑现有记录", 409)
 	}
 	if strings.Contains(s, "unique constraint") && strings.Contains(s, "project_daily_logs.") {
-		return fail("conflict", "该项目当天日报已存在，请加载当前版本后编辑", 409)
+		return fail("conflict", "该项目同周期日志已存在，请加载当前版本后编辑", 409)
 	}
 	if strings.Contains(s, "unique constraint") && strings.Contains(s, "reminders.record_id") {
 		return fail("conflict", "该记录已有有效提醒，请先编辑或清除原提醒", 409)
@@ -801,7 +824,16 @@ func dbErr(err error) error {
 func insert(tx *sql.Tx, kind string, m map[string]any) error {
 	cols := []string{}
 	for _, c := range columns[kind] {
-		if !oneOf(c, "assignee_member_id", "title", "variant") || nonempty(m[c]) {
+		if c == "period_type" && oneOf(kind, "project_daily_logs", "team_daily_entries") {
+			var n int
+			if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info(?) WHERE name='period_type'", kind).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				continue
+			}
+		}
+		if !oneOf(c, "assignee_member_id", "member_id", "title", "variant") || nonempty(m[c]) {
 			cols = append(cols, c)
 		}
 	}
@@ -901,6 +933,13 @@ func create(tx *sql.Tx, kind string, input map[string]any) (map[string]any, erro
 	}
 	if err = insert(tx, kind, m); err != nil {
 		return nil, err
+	}
+	if kind == "projects" {
+		if ids, ok := input["member_ids"]; ok {
+			if err = joinInitialMembers(tx, text(m["id"]), ids); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if kind == "tasks" {
 		if err = syncTaskAssignee(tx, m, nil, input); err != nil {
@@ -1093,7 +1132,8 @@ func updateAs(tx *sql.Tx, kind, id string, input map[string]any, actor string) (
 	sets := []string{}
 	args := []any{}
 	for _, c := range columns[kind] {
-		if c == "id" || c == "created_at" || c == "assignee_member_id" && before[c] == nil && !nonempty(m[c]) {
+		_, existed := before[c]
+		if c == "id" || c == "created_at" || oneOf(c, "assignee_member_id", "member_id", "period_type") && !existed && oneOf(kind, "tasks", "team_daily_entries", "project_daily_logs") {
 			continue
 		}
 		sets = append(sets, c+"=?")

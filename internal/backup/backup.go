@@ -440,6 +440,31 @@ func Extract(archive, parent string) (string, Manifest, error) {
 			}
 		}
 
+		if err == nil && version >= 11 {
+			for _, spec := range []struct {
+				table, fields string
+				count         int
+			}{
+				{"project_daily_logs", "'period_type'", 1}, {"team_daily_entries", "'period_type','member_id'", 2}, {"attachment_gc", "'id','created_at','removed'", 3}, {"purge_permissions", "'entity_id'", 1},
+			} {
+				var count int
+				err = db.QueryRow("SELECT count(*) FROM pragma_table_info('" + spec.table + "') WHERE name IN (" + spec.fields + ")").Scan(&count)
+				if err == nil && count != spec.count {
+					err = errors.New("备份缺少周期日志或清理字段：" + spec.table)
+				}
+				if err != nil {
+					break
+				}
+			}
+			if err == nil {
+				var permissions int
+				err = db.QueryRow("SELECT count(*) FROM purge_permissions").Scan(&permissions)
+				if err == nil && permissions != 0 {
+					err = errors.New("备份包含未完成的永久删除事务")
+				}
+			}
+		}
+
 	}
 	cerr := db.Close()
 	if err == nil {

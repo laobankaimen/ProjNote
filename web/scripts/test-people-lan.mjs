@@ -39,15 +39,17 @@ function text(n){return [n.text||'',...n.children.map(text)].join('')}
 function key(properties={}){return {key:'Enter',isComposing:false,keyCode:13,ctrlKey:false,metaKey:false,altKey:false,shiftKey:false,defaultPrevented:false,preventDefault(){this.defaultPrevented=true},stopPropagation(){},...properties}}
 async function settle(){for(let i=0;i<5;i++){await nextTick();await new Promise(resolve=>setImmediate(resolve))}}
 const requests=[]
-let clipboardFails=false,rosterVersion=1
+let clipboardFails=false
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{if(clipboardFails)throw Error('denied')}}}})
 let members=[{id:'member-aaaa',name:'张同事',enabled:true,project_ids:['project'],task_ids:['active','done'],version:1},{id:'member-bbbb',name:'张同事',enabled:true,project_ids:['project'],task_ids:[],version:1}]
+const candidate={id:'member-candidate',name:'新增同事',enabled:true,project_ids:[],task_ids:[],version:7}
 const tasks=[{id:'active',project_id:'project',name:'进行中任务',assignee:'张同事',assignee_member_id:'member-aaaa',status:'doing',progress:30,version:4,has_children:false,wbs_code:'1',plan_start:'2026-11-01',plan_end:'2026-11-30'},{id:'done',project_id:'project',name:'已完成任务',assignee:'张同事',assignee_member_id:'member-aaaa',status:'done',progress:100,version:2,has_children:false,wbs_code:'2',plan_start:'2026-11-01',plan_end:'2026-11-30'},{id:'canceled',project_id:'project',name:'已取消任务',assignee:'',status:'canceled',progress:0,version:2,has_children:false,wbs_code:'3'},{id:'parent',project_id:'project',name:'父任务',assignee:'',status:'doing',progress:50,version:1,has_children:true,wbs_code:'4'}]
 function response(data,status=200){return new Response(JSON.stringify(status===200?{data}:{error:{message:'版本已变化'}}),{status,headers:{'Content-Type':'application/json'}})}
 globalThis.fetch=async(url,options={})=>{
  const body=options.body?JSON.parse(options.body):undefined;requests.push({url,method:options.method||'GET',body});url=url.split('?')[0]
- if(url==='/api/projects/project/members'){if(options.method==='POST'){const member={id:'member-new-'+rosterVersion++,name:body.name,enabled:true,project_ids:['project'],task_ids:[],version:1};members.push(member);return response(member)}return response({items:members,total:members.length})}
+ if(url==='/api/projects/project/members'){if(options.method==='POST'){assert.equal(body.member_id,candidate.id);const member={...candidate,project_ids:['project']};members.push(member);return response(member)}return response({items:members,total:members.length})}
  if(url.startsWith('/api/lan/members/')&&url.endsWith('/pairing'))return response({member:members.find(m=>url.includes(m.id)),code:'a'.repeat(64),expires_at:'2026-11-13T12:00:00Z'})
+ if(url==='/api/members')return response({items:[...members,...(members.some(m=>m.id===candidate.id)?[]:[candidate])],total:members.length+1})
  if(url==='/api/lan/members')return response({items:members,total:members.length})
  if(url==='/api/lan/status')return response({running:true,enabled:true,port:18680,addresses:[],certificate_sha256:'hash'})
  if(url==='/api/projects/project/tree')return response({items:tasks,total:tasks.length})
@@ -71,8 +73,8 @@ try{
  select.onChange({target:{value:'member-bbbb'}});assert.equal(picked,'member-bbbb');assert.equal(person.id,'member-bbbb');app.unmount()
  const {default:ProjectMembers}=await import(pathToFileURL(path.join(temp,'src/components/ProjectMembers.mjs')).href)
  root=node('root');app=renderer.createApp(ProjectMembers,{projectId:'project'});app.mount(root);await settle()
- const nameInput=walk(root,n=>n.type==='input');nameInput['onUpdate:modelValue']('新增同事');await settle();await walk(root,n=>n.type==='button'&&text(n)==='加入项目').onClick();await settle()
- assert.equal(requests.filter(r=>r.url==='/api/projects/project/members'&&r.method==='POST').at(-1).body.name,'新增同事');assert.ok(text(root).includes('新增同事'));app.unmount()
+ const memberChoice=walk(root,n=>n.type==='select');memberChoice['onUpdate:modelValue'](candidate.id);await settle();await walk(root,n=>n.type==='button'&&text(n)==='加入项目').onClick();await settle()
+ assert.equal(requests.filter(r=>r.url==='/api/projects/project/members'&&r.method==='POST').at(-1).body.member_id,candidate.id);assert.ok(text(root).includes('新增同事'));app.unmount()
  const {default:ProjectAttendees}=await import(pathToFileURL(path.join(temp,'src/components/ProjectAttendees.mjs')).href)
  let attendees='旧参会人，客户代表';root=node('root');app=renderer.createApp(ProjectAttendees,{projectId:'project',modelValue:attendees,'onUpdate:modelValue':value=>attendees=value});app.mount(root);await settle()
  assert.ok(text(root).includes('旧参会人，客户代表'));assert.equal(attendees,'旧参会人，客户代表','opening an old meeting never changes its participants text')

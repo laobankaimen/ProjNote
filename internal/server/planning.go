@@ -168,7 +168,8 @@ func (s *Server) journals(w http.ResponseWriter, r *http.Request, p []string) {
 		}
 		pid, _ := input["project_id"].(string)
 		date, _ := input["log_date"].(string)
-		result, err := s.Store.ProjectDailyLog(pid, date)
+		period, _ := input["period_type"].(string)
+		result, err := s.Store.ProjectPeriodLog(pid, date, period)
 		if err != nil {
 			handleErr(w, err)
 		} else {

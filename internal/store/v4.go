@@ -35,7 +35,7 @@ func dailyProjectWritable(tx *sql.Tx, id string) error {
 		return err
 	}
 	if status == "closed" {
-		return fail("read_only", "已关闭项目的团队与项目日报只读", 409)
+		return fail("read_only", "已关闭项目的人员与项目日志只读", 409)
 	}
 	return nil
 }
@@ -64,16 +64,29 @@ func stringIDs(v any) ([]any, error) {
 	}
 	return out, nil
 }
-func validateTeamDailyEntry(tx *sql.Tx, m map[string]any) error {
+func validateTeamDailyEntry(tx *sql.Tx, m, before map[string]any) error {
 	if err := dailyProjectWritable(tx, text(m["project_id"])); err != nil {
 		return err
 	}
-	if !nonempty(m["log_date"]) || !validDate(m["log_date"]) {
-		return invalid("日报日期须为真实 YYYY-MM-DD 日期")
+	if err := normalizeTeamPeriod(m); err != nil {
+		return err
+	}
+	if nonempty(m["member_id"]) {
+		if before != nil && m["member_id"] == before["member_id"] && m["project_id"] == before["project_id"] {
+			// Historical reports keep their saved signature even if the member
+			// has since been renamed, disabled, or moved out of the project.
+			m["person_name"] = before["person_name"]
+		} else {
+			member, err := lanScope(tx, text(m["member_id"]), text(m["project_id"]), false)
+			if err != nil {
+				return invalid("请选择本项目有效成员")
+			}
+			m["person_name"] = member["name"]
+		}
 	}
 	name := strings.TrimSpace(text(m["person_name"]))
 	if name == "" || len([]rune(name)) > 100 {
-		return invalid("日报人员须为 1 至 100 个字符")
+		return invalid("日志人员须为 1 至 100 个字符")
 	}
 	m["person_name"] = name
 	if !nonempty(m["content"]) && !nonempty(m["next_plan"]) && !nonempty(m["blockers"]) {
@@ -90,7 +103,7 @@ func validateTeamDailyEntry(tx *sql.Tx, m map[string]any) error {
 			return invalid("关联任务不存在或已回收")
 		}
 		if pid != text(m["project_id"]) {
-			return invalid("关联任务必须属于日报项目")
+			return invalid("关联任务必须属于日志项目")
 		}
 	}
 	return nil
@@ -111,12 +124,15 @@ func dailyWhere(filters map[string]string, team bool) (string, []any, error) {
 	filters = canonicalFilters(filters)
 	where := " WHERE deleted_at=''"
 	args := []any{}
-	keys := []string{"project_id", "log_date"}
+	keys := []string{"project_id", "log_date", "period_type"}
 	if team {
 		keys = append(keys, "person_name")
 	}
 	for _, key := range keys {
 		if value, ok := filters[key]; ok {
+			if key == "period_type" && !oneOf(value, "day", "week", "month") {
+				return "", nil, invalid("请选择日报、周报或月报")
+			}
 			if key == "log_date" && (!validDate(value) || value == "") {
 				return "", nil, invalid("日报日期无效")
 			}
@@ -191,6 +207,9 @@ func (s *Store) GetProjectDailyLog(id string) (map[string]any, error) {
 // Source snapshots contain the exact IDs, versions and content used to generate a
 // draft; they remain historical evidence when saved prose is subsequently edited.
 func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error) {
+	return projectPeriodDraft(q, projectID, date, "day")
+}
+func projectPeriodDraft(q queryer, projectID, date, period string) (map[string]any, error) {
 	project, err := get(q, "projects", projectID)
 	if err != nil {
 		return nil, err
@@ -201,7 +220,28 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 	if !validDate(date) {
 		return nil, invalid("日报日期须为真实 YYYY-MM-DD 日期")
 	}
-	rows, err := q.Query("SELECT * FROM team_daily_entries WHERE project_id=? AND log_date=? AND deleted_at='' ORDER BY person_name,id", projectID, date)
+	if period == "" {
+		period = "day"
+	}
+	start, end, err := logPeriodBounds(date, period)
+	if err != nil {
+		return nil, err
+	}
+	date = start.Format("2006-01-02")
+	until := end.Format("2006-01-02")
+	teamSQL := "SELECT * FROM team_daily_entries WHERE project_id=? AND log_date>=? AND log_date<? AND deleted_at=''"
+	var periodColumn int
+	if err = q.QueryRow("SELECT count(*) FROM pragma_table_info('team_daily_entries') WHERE name='period_type'").Scan(&periodColumn); err != nil {
+		return nil, err
+	}
+	if periodColumn > 0 {
+		teamSQL += " AND (period_type='day' OR (period_type=? AND log_date=?))"
+	}
+	teamArgs := []any{projectID, date, until}
+	if periodColumn > 0 {
+		teamArgs = append(teamArgs, period, date)
+	}
+	rows, err := q.Query(teamSQL+" ORDER BY person_name,log_date,id", teamArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +252,7 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 	for _, m := range entries {
 		normalize("team_daily_entries", m)
 	}
-	rows, err = q.Query("SELECT * FROM time_entries WHERE project_id=? AND work_date=? AND deleted_at='' ORDER BY assignee,id", projectID, date)
+	rows, err = q.Query("SELECT * FROM time_entries WHERE project_id=? AND work_date>=? AND work_date<? AND deleted_at='' ORDER BY assignee,work_date,id", projectID, date, until)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +333,8 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 	sort.Strings(expectedNames)
 	groups := []map[string]any{}
 	var content strings.Builder
-	fmt.Fprintf(&content, "# %s · 项目日报 · %s\n\n", text(project["name"]), date)
+	label := map[string]string{"day": "项目日报", "week": "项目周报", "month": "项目月报"}[period]
+	fmt.Fprintf(&content, "# %s · %s · %s\n\n", text(project["name"]), label, date)
 	fmt.Fprintf(&content, "## 工时汇总\n\n- 合计 %d 分钟（%.2f 小时）\n\n", totalMinutes, float64(totalMinutes)/60)
 	for _, name := range names {
 		personEntries := byEntry[name]
@@ -305,11 +346,18 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 			personTasks = []map[string]any{}
 		}
 		groups = append(groups, map[string]any{"person_name": name, "minutes": byTime[name], "submitted": submitted[name]})
-		fmt.Fprintf(&content, "## %s\n\n- 当日工时：%d 分钟\n", name, byTime[name])
+		when := "当日"
+		if period != "day" {
+			when = "本周期"
+		}
+		fmt.Fprintf(&content, "## %s\n\n- %s工时：%d 分钟\n", name, when, byTime[name])
 		if !submitted[name] {
-			content.WriteString("- 当日工作记录：未填写\n")
+			fmt.Fprintf(&content, "- %s工作记录：未填写\n", when)
 		}
 		for _, entry := range personEntries {
+			if period != "day" {
+				fmt.Fprintf(&content, "- %s %s\n", text(entry["log_date"]), map[string]string{"day": "日报", "week": "周报", "month": "月报"}[periodOf(entry)])
+			}
 			if nonempty(entry["content"]) {
 				fmt.Fprintf(&content, "- 完成工作：%s\n", text(entry["content"]))
 			}
@@ -334,7 +382,7 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 		}
 	}
 	snapshot := map[string]any{"format": 1, "project": map[string]any{"id": project["id"], "version": project["version"], "name": project["name"]}, "log_date": date, "generated_at": now(), "team_entries": entries, "time_entries": times, "tasks": tasks, "task_snapshot_semantics": "生成时的当前任务状态，并非日志日期当天的历史状态", "people": groups, "expected_people": expectedNames, "missing_people": missing, "total_minutes": totalMinutes}
-	if err = projectDailyLAN(q, projectID, date, snapshot, &content); err != nil {
+	if err = projectPeriodLAN(q, projectID, date, until, period, snapshot, &content); err != nil {
 		return nil, err
 	}
 	if combined := int(num(snapshot["total_minutes"])); combined != totalMinutes {
@@ -344,7 +392,15 @@ func projectDailyDraft(q queryer, projectID, date string) (map[string]any, error
 		content.Reset()
 		content.WriteString(body)
 	}
-	return map[string]any{"project_id": projectID, "log_date": date, "content": content.String(), "source_snapshot": snapshot}, nil
+	if period != "day" {
+		snapshot["period_type"] = period
+		snapshot["date_to"] = end.AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	draft := map[string]any{"project_id": projectID, "log_date": date, "content": content.String(), "source_snapshot": snapshot}
+	if period != "day" {
+		draft["period_type"] = period
+	}
+	return draft, nil
 }
 func (s *Store) ProjectDailyLog(projectID, date string) (map[string]any, error) {
 	s.Mu.RLock()
@@ -380,9 +436,16 @@ func validateProjectDailyLog(tx *sql.Tx, m, before map[string]any) error {
 	if err := dailyProjectWritable(tx, text(m["project_id"])); err != nil {
 		return err
 	}
-	if !nonempty(m["log_date"]) || !validDate(m["log_date"]) {
-		return invalid("项目日报日期须为真实 YYYY-MM-DD 日期")
+	period := text(m["period_type"])
+	if period == "" {
+		period = "day"
 	}
+	start, _, err := logPeriodBounds(text(m["log_date"]), period)
+	if err != nil {
+		return err
+	}
+	m["log_date"] = start.Format("2006-01-02")
+	m["period_type"] = period
 	if !nonempty(m["content"]) {
 		return invalid("项目日报正文不能为空")
 	}
@@ -391,13 +454,13 @@ func validateProjectDailyLog(tx *sql.Tx, m, before map[string]any) error {
 		return err
 	}
 	m["source_snapshot"] = snapshot
-	if before != nil && m["_source_snapshot_explicit"] != true && text(before["project_id"]) == text(m["project_id"]) && text(before["log_date"]) == text(m["log_date"]) {
+	if before != nil && m["_source_snapshot_explicit"] != true && text(before["project_id"]) == text(m["project_id"]) && text(before["log_date"]) == text(m["log_date"]) && periodOf(before) == periodOf(m) {
 		old, e := snapshotMap(before["source_snapshot"])
 		if e == nil && equivalentSnapshots(old, snapshot) {
 			return nil
 		}
 	}
-	current, err := projectDailyDraft(tx, text(m["project_id"]), text(m["log_date"]))
+	current, err := projectPeriodDraft(tx, text(m["project_id"]), text(m["log_date"]), period)
 	if err != nil {
 		return err
 	}
@@ -406,7 +469,7 @@ func validateProjectDailyLog(tx *sql.Tx, m, before map[string]any) error {
 		return err
 	}
 	if !equivalentSnapshots(expected, snapshot) {
-		return fail("source_conflict", "日报来源已变化或快照无效，请显式重新生成并核对后保存", 409)
+		return fail("source_conflict", "日志来源已变化或快照无效，请显式重新生成并核对后保存", 409)
 	}
 	return nil
 }
@@ -419,8 +482,14 @@ func (s *Store) SaveProjectDailyLog(input map[string]any) (map[string]any, error
 		if saveAsNew, ok := input["save_as_new"].(bool); ok && saveAsNew {
 			return create(tx, "project_daily_logs", input)
 		}
+		period := periodOf(input)
+		start, _, err := logPeriodBounds(date, period)
+		if err != nil {
+			return nil, err
+		}
+		date = start.Format("2006-01-02")
 		var id string
-		err := tx.QueryRow("SELECT id FROM project_daily_logs WHERE project_id=? AND log_date=? AND variant='' AND deleted_at=''", projectID, date).Scan(&id)
+		err = tx.QueryRow("SELECT id FROM project_daily_logs WHERE project_id=? AND log_date=? AND period_type=? AND variant='' AND deleted_at=''", projectID, date, period).Scan(&id)
 		in := copyMap(input)
 		delete(in, "id")
 		if err == sql.ErrNoRows {
@@ -434,7 +503,7 @@ func (s *Store) SaveProjectDailyLog(input map[string]any) (map[string]any, error
 			return nil, err
 		}
 		if !nonempty(in["version"]) {
-			return nil, fail("version_conflict", "该项目当天日报已存在，请加载当前版本后显式保存", 409)
+			return nil, fail("version_conflict", "该项目同周期日志已存在，请加载当前版本后显式保存", 409)
 		}
 		return update(tx, "project_daily_logs", id, in)
 	})

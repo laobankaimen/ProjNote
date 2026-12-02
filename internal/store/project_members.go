@@ -313,3 +313,9 @@ func syncTaskAssignee(tx *sql.Tx, m, before, input map[string]any) error {
 	}
 	return nil
 }
+
+func (s *Store) SharedMember(id string) (map[string]any, error) {
+	s.Mu.RLock()
+	defer s.Mu.RUnlock()
+	return lanMember(s.DB, id, false)
+}

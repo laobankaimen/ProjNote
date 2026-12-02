@@ -134,6 +134,14 @@ func bodyLimit(w http.ResponseWriter, r *http.Request, max int64) (map[string]an
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	p := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/"), "/")
 	kind := p[0]
+	if kind == "members" {
+		s.membersAPI(w, r, p)
+		return
+	}
+	if kind == "projects" && len(p) >= 3 && p[2] == "work-ledger" {
+		s.workLedgerAPI(w, r, p)
+		return
+	}
 	if kind == "projects" && len(p) >= 3 && p[2] == "members" {
 		s.projectMembersAPI(w, r, p)
 		return
@@ -345,6 +353,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.attachments(w, r, p)
 		return
 	case "trash":
+		if len(p) == 4 && p[3] == "purge" {
+			s.purgeAPI(w, r, p)
+			return
+		}
+		if len(p) == 2 && p[1] == "compact" {
+			s.trashCompactAPI(w, r)
+			return
+		}
 		if len(p) == 1 && r.Method == "GET" {
 			result, err := s.Store.ListTrash(filtersOf(r))
 			if err != nil {

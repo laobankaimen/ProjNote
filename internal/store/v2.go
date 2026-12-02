@@ -361,7 +361,7 @@ func (s *Store) RestoreTrash(kind, id string, input map[string]any) (map[string]
 			}
 		}
 		if kind == "team_daily_entries" {
-			if err = validateTeamDailyEntry(tx, before); err != nil {
+			if err = validateTeamDailyEntry(tx, before, before); err != nil {
 				return nil, err
 			}
 		}

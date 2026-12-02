@@ -788,7 +788,7 @@ func (s *Store) UpdateLANTask(memberID, taskID string, input map[string]any) (ma
 }
 
 // Add LAN sources only when present, preserving old single-user snapshot shapes.
-func projectDailyLAN(q queryer, pid, date string, snapshot map[string]any, content *strings.Builder) error {
+func projectPeriodLAN(q queryer, pid, date, until, period string, snapshot map[string]any, content *strings.Builder) error {
 	var exists int
 	if e := q.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lan_daily_entries'").Scan(&exists); e != nil {
 		return e
@@ -796,7 +796,7 @@ func projectDailyLAN(q queryer, pid, date string, snapshot map[string]any, conte
 	if exists == 0 {
 		return nil
 	}
-	rows, e := q.Query("SELECT * FROM lan_daily_entries WHERE project_id=? AND work_date=? ORDER BY member_id,id", pid, date)
+	rows, e := q.Query("SELECT * FROM lan_daily_entries WHERE project_id=? AND work_date>=? AND work_date<? ORDER BY member_id,work_date,id", pid, date, until)
 	if e != nil {
 		return e
 	}
@@ -815,9 +815,10 @@ func projectDailyLAN(q queryer, pid, date string, snapshot map[string]any, conte
 	if len(entries) == 0 && len(members) == 0 {
 		return nil
 	}
-	entryByID := map[string]map[string]any{}
+	entryByID := map[string][]map[string]any{}
 	for _, entry := range entries {
-		entryByID[text(entry["member_id"])] = entry
+		id := text(entry["member_id"])
+		entryByID[id] = append(entryByID[id], entry)
 	}
 	people := []map[string]any{}
 	seen := map[string]bool{}
@@ -825,21 +826,30 @@ func projectDailyLAN(q queryer, pid, date string, snapshot map[string]any, conte
 	content.WriteString("\n## 局域网成员日报（按稳定成员ID）\n\n")
 	render := func(id, name string) {
 		seen[id] = true
-		entry := entryByID[id]
+		personEntries := entryByID[id]
 		minutes := 0
-		if entry != nil {
-			minutes = int(num(entry["minutes"]))
-			extra += minutes
+		for _, entry := range personEntries {
+			minutes += int(num(entry["minutes"]))
 		}
-		people = append(people, map[string]any{"member_id": id, "person_name": name, "minutes": minutes, "submitted": entry != nil})
+		extra += minutes
+		people = append(people, map[string]any{"member_id": id, "person_name": name, "minutes": minutes, "submitted": len(personEntries) > 0})
 		fmt.Fprintf(content, "### %s（成员ID：%s）\n\n", name, id)
-		if entry == nil {
-			content.WriteString("- 当天未提交\n")
+		if len(personEntries) == 0 {
+			if period == "day" {
+				content.WriteString("- 当天未提交\n")
+			} else {
+				content.WriteString("- 本周期未提交\n")
+			}
 		} else {
 			fmt.Fprintf(content, "- 工时：%d分钟\n", minutes)
-			for _, field := range []struct{ k, label string }{{"content", "完成工作"}, {"next_plan", "后续计划"}, {"blockers", "阻碍"}} {
-				if nonempty(entry[field.k]) {
-					fmt.Fprintf(content, "- %s：%s\n", field.label, text(entry[field.k]))
+			for _, entry := range personEntries {
+				if period != "day" {
+					fmt.Fprintf(content, "- %s\n", text(entry["work_date"]))
+				}
+				for _, field := range []struct{ k, label string }{{"content", "完成工作"}, {"next_plan", "后续计划"}, {"blockers", "阻碍"}} {
+					if nonempty(entry[field.k]) {
+						fmt.Fprintf(content, "- %s：%s\n", field.label, text(entry[field.k]))
+					}
 				}
 			}
 		}

@@ -29,7 +29,7 @@ import (
 	"projnote/internal/store"
 )
 
-var version = "0.6.1-dev"
+var version = "0.7.0-dev"
 
 type runtimeInfo struct {
 	URL      string `json:"url"`

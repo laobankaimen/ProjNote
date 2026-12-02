@@ -79,7 +79,7 @@ try{
  assert.equal(walk(root,n=>n['aria-label']==='筛选项目'),undefined,'project is fixed by route')
  assert.equal(matches(root,n=>n.class==='task-drag-slot').length,3,'all rows retain the same leading geometry')
  assert.equal(matches(root,n=>String(n.class).split(' ').includes('drag-handle')).length,0,'no drag handles until movement is requested')
- const tabs=walk(root,n=>n['aria-label']==='项目功能');assert.equal(matches(tabs,n=>n.type==='a').length,4);for(const a of matches(tabs,n=>n.type==='a'))assert.ok(a.href.startsWith('#/projects/p/'),'all tabs retain the current project')
+ const tabs=walk(root,n=>n['aria-label']==='项目功能');assert.equal(matches(tabs,n=>n.type==='a').length,5);for(const a of matches(tabs,n=>n.type==='a'))assert.ok(a.href.startsWith('#/projects/p/'),'all tabs retain the current project')
  await walk(root,n=>n['aria-label']==='编辑原任务的任务名称').onClick();await settle()
  const editor=walk(root,n=>n.class==='inline-edit'),input=walk(editor,n=>n.tagName==='INPUT'&&n.type==='text')
  input['onUpdate:modelValue']('手工修改');await settle()
